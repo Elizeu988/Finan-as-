@@ -68,7 +68,7 @@ const meses=(s,n)=>{const d=D(s),a=d.getFullYear(),m=d.getMonth()+n;return iso(n
 const dm=s=>D(s).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'}),nomeMes=s=>D(s).toLocaleDateString('pt-BR',{month:'long'});
 
 // ---------- regras de fatura ----------
-const val=t=>Number(t.amountInAccountCurrency??t.amount)||0;
+const val=t=>{const v=Number(t.amountInAccountCurrency??t.amount)||0;return t.type==='CREDIT'&&v>0?-v:v};
 const pagto=t=>val(t)<0&&(/pagamento|pagto|pgto/i.test(t.description||'')||/credit card payment/i.test(t.category||''));
 const RP=/(?:PARC(?:ELA)?\.?\s*)?(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/i;
 const parc=t=>{const c=t.creditCardMetadata||{};if(c.installmentNumber>=1&&c.totalInstallments>1)return{n:+c.installmentNumber,N:+c.totalInstallments};const m=RP.exec(t.description||'');if(!m)return null;const n=+m[1],N=+m[2];return n>=1&&N>=2&&N<=48&&n<=N?{n,N}:null};
@@ -78,24 +78,40 @@ const bonito=t=>{let s=t.description||'Compra';if(/BR$/.test(s)&&s.length>=36)s=
   s=s.replace(/^[A-Z.]{2,5}\s*\*\s*/,'').replace(/\*/g,' ').replace(/\s+/g,' ').trim()||'Compra';return s===s.toUpperCase()?s.toLowerCase().replace(/(^|\s)\p{L}/gu,x=>x.toUpperCase()):s};
 
 // Fatura fechada: valor do banco. Aberta: compras PENDING + parcelas que o banco ainda não lançou.
+const mesN=x=>+x.slice(0,4)*12+ +x.slice(5,7);
 function faturas(c,tx,hoje){
   const bills=(c.bills||[]).filter(b=>b.dueDate).sort((a,b)=>a.dueDate<b.dueDate?-1:1);
   const ult=bills.at(-1),venc=ult?ult.dueDate:c.balanceDueDate?meses(c.balanceDueDate,-1):null;
   if(!venc)return null;
+  // o banco diz em que fatura cada lançamento cai; as fechadas mostram se o mês é o do vencimento ou o anterior
+  const prev0=t=>{const f=t.creditCardMetadata?.billForecastDate;return/^[0-9]{4}-[0-9]{2}/.test(f||'')?mesN(f):null},cont={};
+  for(const t of tx){const b=bills.find(b=>b.id&&b.id===t.creditCardMetadata?.billId),m=prev0(t);if(b&&m!=null){const o=mesN(b.dueDate)-m;if(o>=0&&o<=1)cont[o]=(cont[o]||0)+1}}
+  const desl=(cont[1]||0)>(cont[0]||0)?1:0,fk=t=>{const m=prev0(t);return m==null?null:m+desl-mesN(venc)};
+  const errada=t=>{const m=t.creditCardMetadata||{};return m.installmentNumber>0&&m.totalInstallments>0&&m.installmentNumber>m.totalInstallments};
+  tx=tx.filter(t=>{if(t.status!=='PENDING')return true;if(errada(t))return false;return fk(t)!=null||pagto(t)||t.date>=dias(hoje,-75)})
+    .map(t=>t.status!=='PENDING'&&fk(t)>=1&&!pagto(t)&&!bills.some(b=>b.id&&b.id===t.creditCardMetadata?.billId)?{...t,status:'PENDING'}:t);
   // banco que não usa PENDING: vale o que veio depois do fechamento e ainda não tem fatura
   if(ult?.fecha&&!tx.some(t=>t.status==='PENDING'&&val(t)>0))tx=tx.map(t=>!t.creditCardMetadata?.billId&&t.date>=ult.fecha?{...t,status:'PENDING'}:t);
   const pend=tx.filter(t=>t.status==='PENDING');
-  const ab=pend.filter(t=>val(t)>0&&t.date.slice(0,10)>dias(venc,-20)).map(t=>t.date.slice(0,10)).sort()[0];
+  const ab=pend.filter(t=>val(t)>0&&!(fk(t)<=0&&fk(t)!=null)&&t.date.slice(0,10)>dias(venc,-20)).map(t=>t.date.slice(0,10)).sort()[0];
   const ini=ab&&ab<=dias(venc,5)?ab:ult?.fecha||dias(venc,-7); // início da fatura aberta
   const ciclo=d=>{let k=1;while(k<60&&d>=meses(ini,k))k++;return k};
-  const abertos=pend.filter(t=>!pagto(t)).map(t=>({t,d:t.date.slice(0,10),v:val(t),p:parc(t),n:nome(t),k:ciclo(t.date.slice(0,10))}));
+  // estorno já lançado, dentro do período da fatura aberta e sem fatura fechada: também abate
+  const estornos=tx.filter(t=>t.status!=='PENDING'&&val(t)<0&&!pagto(t)&&fk(t)==null&&t.date>=(ult?.fecha||ini)&&!bills.some(b=>b.id&&b.id===t.creditCardMetadata?.billId));
+  // compra parcelada cancelada no Nubank: as parcelas seguintes continuam chegando, mas com a data da compra
+  // em billPostDate; as cobradas de verdade trazem o dia em que a fatura abriu
+  const bp=t=>t.creditCardMetadata?.billPostDate?.slice(0,10),n2=t=>t.creditCardMetadata?.installmentNumber>=2&&fk(t)===1&&bp(t),abre1=x=>ult?.fecha&&x>=dias(ult.fecha,-1)&&x<=dias(ult.fecha,2);
+  const temReal=pend.some(t=>n2(t)&&abre1(bp(t))),cancelada=t=>{const c=t.creditCardMetadata?.purchaseDate;return temReal&&n2(t)&&!abre1(bp(t))&&c&&dataBR(c).slice(8)===bp(t).slice(8)};
+  const abertos=[...pend.filter(t=>!pagto(t)&&!cancelada(t)),...estornos].map(t=>({t,d:t.date.slice(0,10),v:val(t),p:parc(t),n:nome(t),k:fk(t)??ciclo(t.date.slice(0,10)),fc:fk(t)!=null}))
+    .filter(x=>x.k>=1||x.d>=(ult?.fecha||ini)).map(x=>x.k<1?{...x,k:1}:x); // pendente de fatura já fechada não conta de novo
   // banco que lança todas as parcelas no mesmo dia: uma por mês
-  for(const x of abertos)if(x.p){const g=abertos.filter(y=>y.p&&y.d===x.d&&y.n===x.n&&y.p.N===x.p.N&&Math.abs(y.v-x.v)<=Math.max(1,Math.abs(x.v)*.02));x.add=x.p.n-Math.min(...g.map(y=>y.p.n))}
+  for(const x of abertos)if(x.p&&!x.fc){const g=abertos.filter(y=>y.p&&!y.fc&&y.d===x.d&&y.n===x.n&&y.p.N===x.p.N&&Math.abs(y.v-x.v)<=Math.max(1,Math.abs(x.v)*.02));x.add=x.p.n-Math.min(...g.map(y=>y.p.n))}
   for(const x of abertos)x.k+=x.add||0;
   // parcelas ainda não lançadas: parte da última conhecida de cada compra
   const ps=[...abertos,...tx.filter(t=>t.status!=='PENDING'&&t.date.slice(0,10)>=dias(ini,-40)).map(t=>({t,d:t.date.slice(0,10),v:val(t),p:parc(t),n:nome(t),k:0}))].filter(x=>x.p&&x.v>0);
-  const usada=new Set,prev=[];
-  for(const x of ps){
+  // banco que já manda as parcelas futuras: não prevê nada por cima
+  const mandaTudo=abertos.some(x=>x.p&&x.fc&&x.k>=2),usada=new Set,prev=[];
+  if(!mandaTudo)for(const x of ps){
     const s=ps.find(y=>!usada.has(y)&&y.n===x.n&&y.p.N===x.p.N&&y.p.n===x.p.n+1&&y.d>=x.d&&Math.abs(y.v-x.v)<=Math.max(1,x.v*.02));
     if(s){usada.add(s);continue}
     for(let j=1;x.p.n+j<=x.p.N;j++)prev.push({k:x.k+j,n:bonito(x.t),v:x.v,sub:'parcela '+(x.p.n+j)+' de '+x.p.N+' · ainda não lançada'});
@@ -175,7 +191,7 @@ const FONTES={
 // junta leituras iguais por 10 minutos; Atualizar lê tudo de novo
 function ler(q,input){const k=q+JSON.stringify(input||{}),m=memo[k];if(m&&Date.now()-m.t<6e5)return m.p;const p=FONTES[q](input);memo[k]={t:Date.now(),p};p.catch(()=>delete memo[k]);return p}
 async function compras(id,hoje,novo){
-  const base={accountId:id,from:dias(hoje,-75),to:dias(hoje,75),pageSize:100},l=[];let cursor=null,i=0;
+  const base={accountId:id,from:dias(hoje,-370),to:dias(hoje,75),pageSize:100},l=[];let cursor=null,i=0;
   do{const r=await ler('extrato',base);l.push(...(r.transactions||[]));cursor=r.nextCursor}while(cursor&&++i<12);
   if(cursor)throw Error('compras demais para ler de uma vez');
   return l;
