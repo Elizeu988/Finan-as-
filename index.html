@@ -25,6 +25,7 @@ details>summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{d
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 #cfg label{display:grid;gap:5px;font-weight:600;margin-top:12px}#cfg input{font:inherit;font-weight:400;min-height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--mut);background:var(--bg);color:var(--ink);width:100%}
 #cfg fieldset{border:0;margin:14px 0 0;padding:4px 14px 14px;border-radius:18px;background:var(--zone)}#cfg .pri{width:100%;margin-top:14px}.lk{color:var(--ac);padding:0}
+#perfis{background:var(--ameixa);color:#fff;padding:12px 0 4px}#perfis .in{display:grid;grid-template-columns:1fr 1fr;gap:8px}#perfis button{background:#ffffff1f}#perfis button[aria-pressed=true]{background:#ff8fa3;color:#2d1539}
 [hidden]{display:none!important}</style></head><body>
 <style>
 header{background:var(--ameixa);color:#fff;padding:12px 0 14px;--mut:#d3bfde;--line:#ffffff2b}
@@ -36,6 +37,7 @@ header details+details{border-top:1px solid var(--line)}header .corpo{padding:0 
 #aj input{font:inherit;font-size:16px;min-height:46px;padding:0 12px;border-radius:12px;border:1px solid #b99fc7;background:#1c0b25;color:#fff}
 .pri{background:#ff8fa3;color:#2d1539}.seg2{background:#ffffff1f}
 </style>
+<nav id="perfis" aria-label="De quem são os dados"><div class="in"><button data-p="esposa">Esposa</button><button data-p="esposo">Esposo</button></div></nav>
 <header id="topo" hidden><div class="in"><div class="bar"><h1>Minhas finanças</h1><button id="atualizar">Atualizar</button></div>
 <div style="margin-top:14px" class="sub">Investimentos</div><div class="big" id="ti">…</div><div id="fat" aria-hidden="true"></div><div id="inv"></div></div></header>
 <style>
@@ -137,7 +139,14 @@ function faturas(c,tx,hoje){
 }
 
 // ---------- acesso guardado só neste aparelho ----------
-const guarda={ler(k){try{return JSON.parse(localStorage.getItem('fin.'+k))}catch{return null}},por(k,v){try{localStorage.setItem('fin.'+k,JSON.stringify(v));return true}catch{return false}},tirar(){try{['cfg','cof'].forEach(k=>localStorage.removeItem('fin.'+k))}catch{}}};
+const PERFIS={esposa:'Esposa',esposo:'Esposo'},ls=f=>{try{return f(localStorage)}catch{return null}};
+const antigo=ls(l=>l.getItem('fin.cfg')); // versão anterior guardava uma pessoa só
+let perfil=ls(l=>l.getItem('fin.atual'));if(!PERFIS[perfil])perfil='esposa';
+const guarda={ler:k=>ls(l=>JSON.parse(l.getItem('fin.'+perfil+'.'+k))),por:(k,v)=>!!ls(l=>{l.setItem('fin.'+perfil+'.'+k,JSON.stringify(v));return true}),tirar(){ls(l=>['cfg','cof'].forEach(k=>l.removeItem('fin.'+perfil+'.'+k)))}};
+function trocar(p){ls(l=>l.setItem('fin.atual',p));location.reload()}
+// quem já usava escolhe uma vez de quem é o acesso salvo
+function mover(p){ls(l=>{for(const k of['cfg','cof']){const v=l.getItem('fin.'+k);if(v!=null&&l.getItem('fin.'+p+'.'+k)==null)l.setItem('fin.'+p+'.'+k,v);l.removeItem('fin.'+k)}});trocar(p)}
+for(const b of document.querySelectorAll('#perfis button')){b.setAttribute('aria-pressed',b.dataset.p===perfil);b.onclick=()=>b.dataset.p!==perfil&&trocar(b.dataset.p)}
 let cfg=guarda.ler('cfg');
 
 // ---------- leitura direto da API do Pluggy (só consulta) ----------
@@ -330,9 +339,9 @@ function configurar(){
   if(cfg)se.placeholder='Já salva; deixe vazio para manter';
   const cx=el('div'),add=b=>{const n=cx.children.length+1,f=el('fieldset'),[a,x]=campo('Nome do banco','bn'+n,b.n,{placeholder:'Ex.: Nubank',autocapitalize:'words'}),[c,y]=campo('Item ID','bi'+n,b.id);f.append(a,c);f.ler=()=>({n:x.value.trim(),id:y.value.trim()});cx.append(f)};
   (cfg?.bancos?.length?cfg.bancos:[{}]).forEach(add);
-  const t=el('h1','','Minhas finanças'),mais=el('button','lk','Adicionar outro banco'),er=el('p','fal'),ok=el('button','pri','Entrar'),f=el('form','',t,el('p','sub','O acesso fica salvo só neste celular e vai apenas para o Pluggy. Pegue os dados no Pluggy Passport, em Acesso via API.'),l1,l2,cx,mais,er,ok);
+  const t=el('h1','','Acesso '+(perfil==='esposa'?'da esposa':'do esposo')),mais=el('button','lk','Adicionar outro banco'),er=el('p','fal'),ok=el('button','pri','Entrar'),f=el('form','',t,el('p','sub','O acesso fica salvo só neste celular e vai apenas para o Pluggy. Use a conta '+(perfil==='esposa'?'dela':'dele')+' no Pluggy Passport, em Acesso via API.'),l1,l2,cx,mais,er,ok);
   f.style.paddingTop='28px';t.style.fontSize='28px';mais.type='button';mais.onclick=()=>add({});er.setAttribute('role','alert');
-  if(cfg){const v=el('button','lk','Voltar'),ap=el('button','lk','Apagar deste celular'),b=el('div','bar',v,ap);v.type=ap.type='button';b.style.marginTop='14px';v.onclick=()=>mostrar('painel');let certo=false;
+  if(cfg){const v=el('button','lk','Voltar'),ap=el('button','lk','Apagar '+(perfil==='esposa'?'o dela':'o dele')+' deste celular'),b=el('div','bar',v,ap);v.type=ap.type='button';b.style.marginTop='14px';v.onclick=()=>mostrar('painel');let certo=false;
     ap.onclick=()=>{if(!certo){certo=true;ap.textContent='Toque de novo para apagar';return}guarda.tirar();location.reload()};f.append(b)}
   f.onsubmit=async e=>{e.preventDefault();
     const c={id:id.value.trim(),secret:se.value.trim()||(cfg?.secret??''),bancos:[...cx.children].map(x=>x.ler()).filter(b=>b.n||b.id)};
@@ -344,6 +353,9 @@ function configurar(){
   $('cfg').replaceChildren(f);mostrar('cfg');
 }
 $('editar').onclick=configurar;
-if(cfg?.secret){mostrar('painel');carregar()}else configurar();
+if(antigo){
+  const b=p=>{const x=el('button','pri',PERFIS[p]);x.style.cssText='width:100%;margin-top:12px';x.onclick=()=>mover(p);return x},t=el('h1','','De quem é o acesso já salvo?');t.style.cssText='font-size:26px;padding-top:28px';
+  $('perfis').hidden=true;$('cfg').replaceChildren(t,el('p','sub','Agora o app guarda duas pessoas. Escolha uma vez e nada precisa ser digitado de novo.'),b('esposa'),b('esposo'));mostrar('cfg');
+}else if(cfg?.secret){mostrar('painel');carregar()}else configurar();
 }
 </script></body></html>
