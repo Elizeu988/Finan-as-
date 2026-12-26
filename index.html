@@ -55,7 +55,7 @@ main{padding:0 16px 48px!important}section{margin-top:28px}
 <main class="in" id="painel" hidden><div id="avisos" aria-live="polite"></div>
 <section><h2>Faturas dos cartões</h2><div id="meses"></div><div id="cartoes"><p class="sub">Lendo seus bancos no Pluggy…</p></div></section>
 <section><div class="bar"><h2>Saldo em conta</h2><div class="big" style="font-size:24px" id="ts">…</div></div><div id="contas" style="margin-top:10px"></div></section>
-<p class="sub" id="lido" style="margin-top:24px"></p><button class="lk" id="editar">Editar acesso e bancos</button></main>
+<p class="sub" id="lido" style="margin-top:24px"></p><div id="banco" style="margin:8px 0 4px"></div><button class="lk" id="editar">Editar acesso e bancos</button></main>
 <script>
 {
 const $=i=>document.getElementById(i);
@@ -201,7 +201,7 @@ const FONTES={
     // cartão adicional que repete a fatura do titular conta uma vez só
     return{creditCards:l.filter(c=>{const n=c.bills.filter(b=>!vistas.has(b.id));if(c.bills.length&&!n.length)return false;n.forEach(b=>vistas.add(b.id));return true}),falhas:f}},
   async extrato(q){const l=[];let p={accountId:q.accountId,dateFrom:q.from},i=0;
-    for(;;){const r=await get('/v2/transactions',p);for(const t of r.results||[]){const date=dataBR(t.date);if(date>=q.from&&date<=q.to&&(!q.text||(t.description||'').includes(q.text)))l.push({...t,date})}
+    for(;;){const r=await get('/v2/transactions',p);for(const t of r.results||[]){const date=dataBR(t.date);if(date>=q.from&&date<=q.to&&(!q.text||(t.description||'').includes(q.text)))l.push({...t,date,hora:t.date})}
       if(!r.next)return{transactions:l,nextCursor:null};if(++i>60)throw falha('Compras demais para ler de uma vez.');
       p=String(r.next).includes('?')?{accountId:q.accountId,...Object.fromEntries(new URLSearchParams(String(r.next).split('?')[1]))}:{...p,after:r.next}}},
 };
@@ -221,14 +221,17 @@ async function compras(id,hoje,novo){
 const CDI=.1365,PCT=1,IR=.225; // CDI anual de dez/2026, 100% do CDI, IR até 180 dias
 const DIA=(Math.pow(1+CDI,1/252)-1)*PCT*(1-IR);
 async function cofrinhos(contas,aj,hoje,novo){
+  // no dia do cadastro só entra o que tem hora marcada e aconteceu depois de salvar
+  const depois=t=>{const d=t.date.slice(0,10);if(d>aj.data)return true;if(!aj.em||d<aj.data||/T0[03]:00:00([.]0+)?Z?$/.test(t.hora||''))return false;return new Date(t.hora)>new Date(aj.em)};
   const mov={};let soma=0,rend=0,passo;
-  for(const c of contas)for(let a=dias(aj.data,1);a<=hoje;a=dias(a,361)){
+  for(const c of contas)for(let a=aj.em?aj.data:dias(aj.data,1);a<=hoje;a=dias(a,361)){
     const base={accountId:c.id,from:a,to:[dias(a,360),hoje].sort()[0],text:'Dinheiro re',pageSize:100};let cursor=null,i=0;
     do{const r=await ler('extrato',base);
-      for(const t of r.transactions||[])if(/^Dinheiro (reservado|retirado)/i.test(t.description||'')){const d=t.date.slice(0,10);mov[d]=(mov[d]||0)-Number(t.amount)}
+      for(const t of r.transactions||[])if(/^Dinheiro (reservado|retirado)/i.test(t.description||'')&&depois(t)){const d=t.date.slice(0,10);mov[d]=(mov[d]||0)-Number(t.amount)}
       cursor=r.nextCursor}while(cursor&&++i<20);
     if(cursor)throw Error('movimentos demais para ler de uma vez');
   }
+  soma+=mov[aj.data]||0;
   for(passo=dias(aj.data,1);passo<=hoje;passo=dias(passo,1)){
     const w=D(passo).getDay();if(w&&w<6)rend+=Math.max(0,aj.total+soma+rend)*DIA; // rende só em dia útil
     soma+=mov[passo]||0;
@@ -270,11 +273,11 @@ function corpoCof(){
       el('p','sub',T.cof?'O banco não envia o saldo dos cofrinhos. Se este valor se afastar do app, atualize aqui.':T.aj?'Não consegui calcular o saldo agora. Você pode informar o valor de novo.':'O banco não enviou o saldo dos cofrinhos. Se há dinheiro guardado neles, informe o total uma vez e o painel acompanha depois.'),b]}
   const f=el('form'),er=el('div','sub'),ok=el('button','pri','Salvar'),no=el('button','seg2','Cancelar'),i=el('input');f.id='aj';er.setAttribute('role','alert');no.type='button';
   i.id='cof';i.inputMode='decimal';i.autocomplete='off';i.value=T.cof?T.cof.total.toLocaleString('pt-BR',{minimumFractionDigits:2}):'';
-  f.append(el('label','','Total de todos os cofrinhos hoje',i),el('div','sub','Some todos os cofrinhos que aparecem no app do Mercado Pago. '+(T.temMP?'Depósitos, retiradas e rendimento a partir de amanhã entram sozinhos.':'O rendimento entra sozinho. Para acompanhar depósitos e retiradas, conecte também o Mercado Pago em Editar acesso e bancos.')),er,el('div','bar',no,ok));
+  f.append(el('label','','Total de todos os cofrinhos hoje',i),el('div','sub','Some todos os cofrinhos que aparecem no app do Mercado Pago. '+(T.temMP?'Depósitos e retiradas feitos depois de salvar entram sozinhos, quando o Pluggy receber do banco. O rendimento começa amanhã.':'O rendimento entra sozinho. Para acompanhar depósitos e retiradas, conecte também o Mercado Pago em Editar acesso e bancos.')),er,el('div','bar',no,ok));
   no.onclick=()=>{T.editar=false;verInv()};
   f.onsubmit=async e=>{e.preventDefault();const x=numero(i.value);if(Number.isNaN(x)){er.textContent='Confira o valor. Exemplo: 1.234,56';i.focus();return}
     ok.disabled=true;er.textContent='Salvando…';
-    try{const aj={data:iso(new Date),total:x};if(!guarda.por('cof',aj))throw 0;T.aj=aj;T.cof={mov:0,rend:0,total:x};T.editar=false;verInv()}
+    try{const aj={data:iso(new Date),em:new Date().toISOString(),total:x};if(!guarda.por('cof',aj))throw 0;T.aj=aj;T.cof={mov:0,rend:0,total:x};T.editar=false;verInv()}
     catch{ok.disabled=false;er.textContent='Não consegui salvar agora. Tente de novo.'}};
   return[f];
 }
@@ -367,6 +370,31 @@ function configurar(){
     ok.disabled=false;ok.textContent='Entrar'};
   $('cfg').replaceChildren(f);mostrar('cfg');
 }
+// Tenta pela API; se o Pluggy não permitir, deixa o atalho para o Passport.
+function atalho(){
+  const a=el('a','','Atualizar no Pluggy Passport');a.href='https://passport.pluggy.ai';a.target='_blank';a.rel='noopener noreferrer';
+  a.style.cssText='display:grid;place-items:center;min-height:48px;border-radius:12px;background:var(--zone);color:var(--ink);font-weight:600;text-decoration:none';
+  return[a,el('p','sub','Lá, abra cada banco e toque em Atualizar. Depois volte e toque em Atualizar aqui em cima.')];
+}
+function verBanco(){
+  if(guarda.ler('sempatch'))return $('banco').replaceChildren(...atalho());
+  const b=el('button','','Buscar agora nos bancos'),m=el('p','sub','');b.style.cssText='width:100%;min-height:48px;background:var(--zone)';m.setAttribute('role','status');
+  b.onclick=async()=>{b.disabled=true;b.textContent='Pedindo ao Pluggy…';m.textContent='';
+    try{
+      if(!chave||Date.now()>chaveAte)await entrar(cfg);
+      const rs=await Promise.all(cfg.bancos.map(async x=>{try{const r=await fetch(API+'/items/'+x.id,{method:'PATCH',headers:{'X-API-KEY':chave,'Content-Type':'application/json'},body:'{}',credentials:'omit'});return{x,s:r.status}}catch{return{x,s:0}}}));
+      const foi=rs.filter(r=>r.s>=200&&r.s<300||r.s===409);
+      if(!foi.length){if(rs.some(r=>r.s===0)&&!navigator.onLine)throw falha('Sem internet agora.');if(rs.every(r=>r.s===429||r.s>=500))throw falha('O Pluggy não respondeu agora. Tente daqui a pouco.');guarda.por('sempatch',1);return $('banco').replaceChildren(el('p','sub','O Pluggy não deixa o app pedir isso. Use o Passport:'),...atalho())}
+      b.textContent='Lendo os bancos…';let falta=foi.map(r=>r.x);const ruins=[];
+      for(let i=0;i<30&&falta.length;i++){await new Promise(z=>setTimeout(z,4000));const ainda=[];
+        for(const x of falta){const it=await get('/items/'+x.id).catch(()=>null);if(!it||['UPDATING','MERGING','CREATED'].includes(it.status))ainda.push(x);else if(it.status!=='UPDATED')ruins.push(x.n)}falta=ainda}
+      const nao=[...rs.filter(r=>!foi.includes(r)).map(r=>r.x.n),...ruins,...falta.map(x=>x.n)];
+      await carregar(true);m.textContent=nao.length?'Não atualizou agora: '+nao.join(', ')+'.':'Bancos atualizados.';
+    }catch(e){m.textContent=erro(e)}
+    b.disabled=false;b.textContent='Buscar agora nos bancos'};
+  $('banco').replaceChildren(b,m);
+}
+verBanco();
 $('editar').onclick=configurar;
 if(antigo){
   const b=p=>{const x=el('button','pri',PERFIS[p]);x.style.cssText='width:100%;margin-top:12px';x.onclick=()=>mover(p);return x},t=el('h1','','De quem é o acesso já salvo?');t.style.cssText='font-size:26px;padding-top:28px';
