@@ -48,7 +48,7 @@ main{padding:0 16px 48px!important}section{margin-top:28px}
 #meses .big{font-size:clamp(20px,6.3vw,32px);white-space:nowrap;line-height:1.25}#meses small{font-weight:400;font-size:14px;color:var(--mut)}
 #meses small.ok{color:var(--ok);font-weight:600}
 #meses button[aria-pressed=true]{border-color:var(--ac)}
-#cartoes details,#cartoes .so{border-bottom:1px solid var(--line)}#cartoes .corpo{padding-bottom:12px}
+#cartoes>details{border-bottom:1px solid var(--line)}#cartoes .corpo{padding-bottom:12px}
 .ok{color:var(--ok);font-weight:600}.fal{color:var(--ac);font-weight:600}
 </style>
 <main class="in" id="cfg"></main>
@@ -80,6 +80,9 @@ const bonito=t=>{let s=t.description||'Compra';if(/BR$/.test(s)&&s.length>=36)s=
   s=s.replace(/^[A-Z.]{2,5}\s*\*\s*/,'').replace(/\*/g,' ').replace(/\s+/g,' ').trim()||'Compra';return s===s.toUpperCase()?s.toLowerCase().replace(/(^|\s)\p{L}/gu,x=>x.toUpperCase()):s};
 
 // Fatura fechada: valor do banco. Aberta: compras PENDING + parcelas que o banco ainda não lançou.
+const marcas={}; // chave da compra -> true (fora da conta) ou false (conta mesmo assim)
+const chaveCompra=(c,t)=>{const p=parc(t),d=t.creditCardMetadata?.purchaseDate;return c.id+'|'+(p?'p|'+p.N+'|'+(d?String(d).slice(0,10):nome(t).toLowerCase())+'|'+Math.round(val(t)):'s|'+t.id)};
+const palavras=t=>new Set((t.description||'').toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g,x=>/[^ -~]/.test(x)?'':' ').split(/ +/).filter(w=>w.length>3&&!/^(estorno|estornada|estornado|compra|cancelada|cancelado|cancelamento|reembolso|parcela|parc|credito)$/.test(w)));
 const mesN=x=>+x.slice(0,4)*12+ +x.slice(5,7);
 function faturas(c,tx,hoje){
   const bills=(c.bills||[]).filter(b=>b.dueDate).sort((a,b)=>a.dueDate<b.dueDate?-1:1);
@@ -99,12 +102,17 @@ function faturas(c,tx,hoje){
   const ini=ab&&ab<=dias(venc,5)?ab:ult?.fecha||dias(venc,-7); // início da fatura aberta
   const ciclo=d=>{let k=1;while(k<60&&d>=meses(ini,k))k++;return k};
   // estorno já lançado, dentro do período da fatura aberta e sem fatura fechada: também abate
+  const foraDaAberta=t=>bills.some(b=>b.id&&b.id===t.creditCardMetadata?.billId)||(fk(t)!=null?fk(t)<=0:t.date<(ult?.fecha||ini));
+  const antigos=tx.filter(t=>val(t)<0&&!pagto(t)&&foraDaAberta(t)).map(t=>({v:-val(t),w:palavras(t),d:t.date}));
+  // estorno numa fatura já fechada, da mesma loja e no valor de uma ou mais parcelas
+  const estornada=t=>{const p=parc(t),v=val(t);if(!p||v<=0)return false;const w=palavras(t),d=t.creditCardMetadata?.purchaseDate?.slice(0,10)||'';
+    return antigos.some(e=>{const j=Math.round(e.v/v);return e.d>=d&&j>=1&&j<=p.N&&Math.abs(e.v-j*v)<=.02*j+.03&&[...e.w].some(x=>w.has(x))})};
   const estornos=tx.filter(t=>t.status!=='PENDING'&&val(t)<0&&!pagto(t)&&fk(t)==null&&t.date>=(ult?.fecha||ini)&&!bills.some(b=>b.id&&b.id===t.creditCardMetadata?.billId));
   // compra parcelada cancelada no Nubank: as parcelas seguintes continuam chegando, mas com a data da compra
   // em billPostDate; as cobradas de verdade trazem o dia em que a fatura abriu
   const bp=t=>t.creditCardMetadata?.billPostDate?.slice(0,10),n2=t=>t.creditCardMetadata?.installmentNumber>=2&&fk(t)===1&&bp(t),abre1=x=>ult?.fecha&&x>=dias(ult.fecha,-1)&&x<=dias(ult.fecha,2);
   const temReal=pend.some(t=>n2(t)&&abre1(bp(t))),cancelada=t=>{const c=t.creditCardMetadata?.purchaseDate;return temReal&&n2(t)&&!abre1(bp(t))&&c&&dataBR(c).slice(8)===bp(t).slice(8)};
-  const abertos=[...pend.filter(t=>!pagto(t)&&!cancelada(t)),...estornos].map(t=>({t,d:t.date.slice(0,10),v:val(t),p:parc(t),n:nome(t),k:fk(t)??ciclo(t.date.slice(0,10)),fc:fk(t)!=null}))
+  const abertos=[...pend.filter(t=>!pagto(t)),...estornos].map(t=>({t,d:t.date.slice(0,10),v:val(t),p:parc(t),n:nome(t),k:fk(t)??ciclo(t.date.slice(0,10)),fc:fk(t)!=null}))
     .filter(x=>x.k>=1||x.d>=(ult?.fecha||ini)).map(x=>x.k<1?{...x,k:1}:x); // pendente de fatura já fechada não conta de novo
   // banco que lança todas as parcelas no mesmo dia: uma por mês
   for(const x of abertos)if(x.p&&!x.fc){const g=abertos.filter(y=>y.p&&!y.fc&&y.d===x.d&&y.n===x.n&&y.p.N===x.p.N&&Math.abs(y.v-x.v)<=Math.max(1,Math.abs(x.v)*.02));x.add=x.p.n-Math.min(...g.map(y=>y.p.n))}
@@ -116,7 +124,7 @@ function faturas(c,tx,hoje){
   if(!mandaTudo)for(const x of ps){
     const s=ps.find(y=>!usada.has(y)&&y.n===x.n&&y.p.N===x.p.N&&y.p.n===x.p.n+1&&y.d>=x.d&&Math.abs(y.v-x.v)<=Math.max(1,x.v*.02));
     if(s){usada.add(s);continue}
-    for(let j=1;x.p.n+j<=x.p.N;j++)prev.push({k:x.k+j,n:bonito(x.t),v:x.v,sub:'parcela '+(x.p.n+j)+' de '+x.p.N+' · ainda não lançada'});
+    for(let j=1;x.p.n+j<=x.p.N;j++)prev.push({k:x.k+j,n:bonito(x.t),v:x.v,sub:'parcela '+(x.p.n+j)+' de '+x.p.N+' · ainda não lançada',ch:chaveCompra(c,x.t),auto:estornada(x.t)});
   }
   // pagamentos depois do fechamento quitam a última fatura; a sobra abate a aberta
   const pg=tx.filter(t=>pagto(t)&&(t.status==='PENDING'||t.date.slice(0,10)>=ini||(ult&&t.date.slice(0,10)>=dias(ini,-7)&&Math.abs(-val(t)-ult.totalAmount)<=1)));
@@ -131,9 +139,9 @@ function faturas(c,tx,hoje){
       return{tipo:'fechada',venc:bs.at(-1).dueDate,total,falta:Math.max(0,Math.round((total-pg)*100)/100),itens:[],hoje}}
     const a=D(ref),b=D(venc),k=(a.getFullYear()-b.getFullYear())*12+a.getMonth()-b.getMonth();
     if(k<1)return{tipo:'nenhuma',total:0,falta:0,itens:[]};
-    const itens=[...abertos.filter(x=>x.k===k).sort((x,y)=>x.d<y.d?1:-1).map(x=>({n:bonito(x.t),v:x.v,sub:dm(x.d)+(x.p?' · parcela '+x.p.n+' de '+x.p.N:'')+(x.v<0?' · estorno':'')})),...prev.filter(x=>x.k===k)];
+    const itens=[...abertos.filter(x=>x.k===k).sort((x,y)=>x.d<y.d?1:-1).map(x=>({n:bonito(x.t),v:x.v,sub:dm(x.d)+(x.p?' · parcela '+x.p.n+' de '+x.p.N:'')+(x.v<0?' · estorno':''),ch:x.v>0?chaveCompra(c,x.t):null,auto:x.v>0&&(cancelada(x.t)||estornada(x.t))})),...prev.filter(x=>x.k===k)].map(i=>({...i,fora:!!(i.ch&&(marcas[i.ch]??i.auto))}));
     if(k===1&&sobra)itens.push({n:'Pagamento antecipado',v:-sobra,sub:'abate esta fatura'});
-    const total=Math.max(0,soma(itens,i=>i.v));
+    const total=Math.max(0,soma(itens,i=>i.fora?0:i.v));
     return{tipo:'estimada',venc:meses(venc,k),total,falta:total,itens,hoje};
   };
 }
@@ -142,12 +150,12 @@ function faturas(c,tx,hoje){
 const PERFIS={esposa:'Esposa',esposo:'Esposo'},ls=f=>{try{return f(localStorage)}catch{return null}};
 const antigo=ls(l=>l.getItem('fin.cfg')); // versão anterior guardava uma pessoa só
 let perfil=ls(l=>l.getItem('fin.atual'));if(!PERFIS[perfil])perfil='esposa';
-const guarda={ler:k=>ls(l=>JSON.parse(l.getItem('fin.'+perfil+'.'+k))),por:(k,v)=>!!ls(l=>{l.setItem('fin.'+perfil+'.'+k,JSON.stringify(v));return true}),tirar(){ls(l=>['cfg','cof'].forEach(k=>l.removeItem('fin.'+perfil+'.'+k)))}};
+const guarda={ler:k=>ls(l=>JSON.parse(l.getItem('fin.'+perfil+'.'+k))),por:(k,v)=>!!ls(l=>{l.setItem('fin.'+perfil+'.'+k,JSON.stringify(v));return true}),tirar(){ls(l=>['cfg','cof','est'].forEach(k=>l.removeItem('fin.'+perfil+'.'+k)))}};
 function trocar(p){ls(l=>l.setItem('fin.atual',p));location.reload()}
 // quem já usava escolhe uma vez de quem é o acesso salvo
 function mover(p){ls(l=>{for(const k of['cfg','cof']){const v=l.getItem('fin.'+k);if(v!=null&&l.getItem('fin.'+p+'.'+k)==null)l.setItem('fin.'+p+'.'+k,v);l.removeItem('fin.'+k)}});trocar(p)}
 for(const b of document.querySelectorAll('#perfis button')){b.setAttribute('aria-pressed',b.dataset.p===perfil);b.onclick=()=>b.dataset.p!==perfil&&trocar(b.dataset.p)}
-let cfg=guarda.ler('cfg');
+let cfg=guarda.ler('cfg');Object.assign(marcas,guarda.ler('est')||{});
 
 // ---------- leitura direto da API do Pluggy (só consulta) ----------
 const API='https://api.pluggy.ai',NEGADO=['acesso'];
@@ -271,6 +279,13 @@ function corpoCof(){
   return[f];
 }
 
+// toque no lançamento: tira da conta ou volta a contar
+function lancamento(i,m){
+  const l=linha(i.n,i.sub+(i.fora?' · estornada, fora da conta':''),i.fora?el('s','',fmt(i.v,m)):fmt(i.v,m));if(!i.ch)return l;
+  const b=el('button','lk',i.fora?'Voltar a contar':'Marcar como estornada'),s=el('summary');s.append(l);if(i.fora)l.style.opacity='.65';
+  b.onclick=()=>{marcas[i.ch]=!i.fora;const ok=guarda.por('est',marcas);for(const c of C.cs)if(c.f){c.a=c.f(C.hoje);c.b=c.f(C.prox)}verCartoes();if(!ok)aviso('Não consegui salvar esta marcação neste celular.')};
+  return el('details','',s,b);
+}
 // faturas
 let mesSel=null,C=null;
 function verCartoes(){
@@ -285,7 +300,7 @@ function verCartoes(){
     if(!c.f)return abre(nm,nm,'limite usado',fmt(c.balance||0,m),[el('p','sub',c.falha||'O banco não informou fatura. Este cartão está fora dos totais.')]);
     const f=c[mesSel],n=f.venc?Math.round((D(f.venc)-D(hoje))/864e5):0,
       q=!f.venc?'sem fatura':f.tipo==='fechada'&&!f.falta?el('span','ok','Paga'):n<0?el('span','fal','Venceu em '+dm(f.venc)+', falta '+fmt(f.falta,m)):n===0?el('span','fal','Vence hoje'):'Vence '+dm(f.venc)+(n===1?' · amanhã':' · '+n+' dias');
-    return abre(nm,nm,q,fmt(f.total,m),f.itens.length?f.itens.map(i=>linha(i.n,i.sub,fmt(i.v,m))):[el('p','sub',f.tipo==='fechada'?'Fatura com vencimento em '+dm(f.venc)+'. O valor é o informado pelo banco.':'Nenhum lançamento até agora.')],'c'+c.id);
+    return abre(nm,nm,q,fmt(f.total,m),f.itens.length?[el('p','sub','Compra estornada que ainda aparece? Toque nela para tirar da conta.'),...f.itens.map(i=>lancamento(i,m))]:[el('p','sub',f.tipo==='fechada'?'Fatura com vencimento em '+dm(f.venc)+'. O valor é o informado pelo banco.':'Nenhum lançamento até agora.')],'c'+c.id);
   }):[el('p','sub','Nenhum cartão nas conexões.')]));
 }
 function verContas(r){
